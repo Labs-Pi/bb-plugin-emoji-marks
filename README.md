@@ -15,9 +15,10 @@ with an emoji, so you can tell them apart at a glance.
   none. Ask an agent to "mark my existing threads" and it goes through the
   unmarked ones in bulk.
 - **Your palette.** You decide which emoji stands for what and where it
-  shows. Agents choose from that list.
-- **By hand.** Every thread menu has an **Emoji** and an **Emoji place**
-  action, and there is a `bb emoji-marks` command.
+  shows. Agents are told to choose a thread's emoji from that list; a
+  project's emoji is their free choice.
+- **By hand.** Every thread menu has an **Emoji** action, a marked thread
+  also has **Emoji place**, and there is a `bb emoji-marks` command.
 
 ## Install
 
@@ -69,16 +70,18 @@ The first rule that applies wins:
 ![Emoji action in the thread menu](screenshots/thread-menu.png)
 
 Right-click a thread, or open its menu, and choose **Emoji** to pick from the
-palette or remove the mark. **Emoji place** moves the emoji between the agent
-icon and the title for that thread.
+palette or remove the mark. Once a thread has a mark, **Emoji place** moves
+the emoji between the agent icon and the title for that thread.
 
 ### Agents
 
 Agents get two tools:
 
 - `emoji_marks_set` sets or clears the emoji of threads and projects, up to
-  100 changes per call. Its optional `projectEmoji` gives the thread's project
-  an emoji when the project has none; it never replaces an existing one.
+  100 changes per call. It keeps a mark that already exists unless `replace`
+  is true, so automatic marking never overrides an emoji you picked. Its
+  optional `projectEmoji` gives the thread's project an emoji when the
+  project has none.
 - `emoji_marks_list` lists threads or projects with their marks, optionally
   only the unmarked ones.
 
@@ -87,6 +90,7 @@ Agents get two tools:
 ```sh
 bb emoji-marks set 🐛                          # the current thread
 bb emoji-marks set 🚀 --thread <thread-id> --placement title
+bb emoji-marks set ✨ --if-unmarked            # keep an existing mark
 bb emoji-marks set 🛒 --project <project-id>
 bb emoji-marks clear --thread <thread-id>
 bb emoji-marks list --unmarked
@@ -107,7 +111,8 @@ Add `--json` to any command for machine-readable output.
   never changed.
 - **Agents.** The plugin adds a short instruction block with the palette to
   each thread. The text depends only on the settings and the palette, so it
-  stays identical between turns of a thread.
+  stays identical between turns of a thread. Palette notes are passed to
+  agents as quoted single-line text.
 
 ## Limitations
 
@@ -146,6 +151,8 @@ npm run typecheck
 ## Credits
 
 Emoji names and keywords come from
-[emojibase](https://github.com/milesj/emojibase). UI components are vendored
-from the [bb](https://github.com/get-bb/bb) plugin registry. Both are MIT
-licensed; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[emojibase](https://github.com/milesj/emojibase) (MIT), which builds on
+Unicode data (Unicode License). UI components are vendored from the
+[bb](https://github.com/get-bb/bb) plugin registry (MIT) and derive in part
+from [shadcn/ui](https://github.com/shadcn-ui/ui) (MIT). The licence texts are
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

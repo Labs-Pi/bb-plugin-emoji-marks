@@ -48,36 +48,68 @@ export const DEFAULT_PALETTE: readonly PaletteEntry[] = [
 export const PALETTE_MAX_ENTRIES = 60;
 export const LABEL_MAX_LENGTH = 80;
 
-const EMOJI_PATTERN =
-  /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
-// Control and format characters that have no place in a single emoji, apart
-// from the joiners and variation selectors emoji sequences are built from.
-const FORBIDDEN_PATTERN = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/u;
+// One emoji is a run of pictographic code points held together by the
+// pieces emoji sequences are built from: the zero-width joiner, variation
+// selector 16, and skin-tone modifiers.
+const SEQUENCE_PATTERN =
+  /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200D|\uFE0F)+$/u;
+const BASE_PATTERN = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+// Whether the sequence asks for emoji presentation. Text-style symbols,
+// such as a bare heart, do not until variation selector 16 follows them.
+const PRESENTATION_PATTERN =
+  /\p{Emoji_Presentation}|\uFE0F|\p{Regional_Indicator}/u;
+const KEYCAP_PATTERN = /^[0-9#*]\uFE0F?\u20E3$/u;
+// Subdivision flags: a black flag, tag characters, and the closing tag.
+const TAG_FLAG_PATTERN = /^\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}$/u;
+const EMOJI_MAX_LENGTH = 32;
 
-function graphemeCount(value: string): number {
-  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
-    const segmenter = new Intl.Segmenter(undefined, {
-      granularity: "grapheme",
-    });
-    let count = 0;
-    for (const _segment of segmenter.segment(value)) count += 1;
-    return count;
-  }
-  return Array.from(value).length > 8 ? 2 : 1;
+function isSingleGrapheme(value: string): boolean {
+  // Without a segmenter the patterns above still keep letters, digits and
+  // spaces out; only a run of several emoji would slip through.
+  if (typeof Intl === "undefined" || !("Segmenter" in Intl)) return true;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let count = 0;
+  for (const _segment of segmenter.segment(value)) count += 1;
+  return count === 1;
 }
 
 /**
- * Returns the trimmed emoji when `value` is exactly one emoji (one grapheme
- * cluster that contains a pictographic character), else null.
+ * Returns the trimmed emoji when `value` is exactly one emoji, else null.
+ * Letters, digits, spaces, stray combining marks and invisible characters
+ * never pass, so the result is safe to draw next to a title.
  */
 export function parseEmoji(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const emoji = value.trim();
-  if (emoji === "" || emoji.length > 32) return null;
-  if (FORBIDDEN_PATTERN.test(emoji)) return null;
-  if (!EMOJI_PATTERN.test(emoji)) return null;
-  if (graphemeCount(emoji) !== 1) return null;
-  return emoji;
+  if (emoji === "" || emoji.length > EMOJI_MAX_LENGTH) return null;
+  if (KEYCAP_PATTERN.test(emoji) || TAG_FLAG_PATTERN.test(emoji)) return emoji;
+  if (!SEQUENCE_PATTERN.test(emoji) || !BASE_PATTERN.test(emoji)) return null;
+  if (!PRESENTATION_PATTERN.test(emoji)) {
+    // A lone text-style symbol, such as a bare heart, becomes its emoji form.
+    return [...emoji].length === 1 ? `${emoji}\uFE0F` : null;
+  }
+  return isSingleGrapheme(emoji) ? emoji : null;
+}
+
+/**
+ * The same emoji can arrive with or without variation selector 16. Compare
+ * emoji on this key so both spellings count as one.
+ */
+export function emojiKey(emoji: string): string {
+  return emoji.replace(/\uFE0F/gu, "");
+}
+
+/**
+ * A palette label as one line of plain text. Labels are shown to agents, so
+ * line breaks, control characters and bidi overrides become spaces.
+ */
+export function cleanLabel(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, LABEL_MAX_LENGTH);
 }
 
 export function isPlacementChoice(value: unknown): value is PlacementChoice {
@@ -94,14 +126,11 @@ export function sanitizePalette(value: unknown): PaletteEntry[] {
     if (typeof raw !== "object" || raw === null) continue;
     const record = raw as Record<string, unknown>;
     const emoji = parseEmoji(record.emoji);
-    if (emoji === null || seen.has(emoji)) continue;
-    seen.add(emoji);
+    if (emoji === null || seen.has(emojiKey(emoji))) continue;
+    seen.add(emojiKey(emoji));
     entries.push({
       emoji,
-      label:
-        typeof record.label === "string"
-          ? record.label.trim().slice(0, LABEL_MAX_LENGTH)
-          : "",
+      label: cleanLabel(record.label),
       placement: isPlacementChoice(record.placement)
         ? record.placement
         : "default",
@@ -139,7 +168,8 @@ export function resolvePlacement(
   defaultPlacement: Placement,
 ): Placement {
   if (mark.placement !== "default") return mark.placement;
-  const entry = palette.find((candidate) => candidate.emoji === mark.emoji);
+  const key = emojiKey(mark.emoji);
+  const entry = palette.find((candidate) => emojiKey(candidate.emoji) === key);
   if (entry !== undefined && entry.placement !== "default") {
     return entry.placement;
   }

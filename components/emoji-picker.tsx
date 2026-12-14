@@ -262,7 +262,7 @@ export function EmojiPicker({
   value: string | null;
   /** null means "no emoji" and is only sent when `allowClear` is set. */
   onPick: (emoji: string | null) => void;
-  /** Accessible name of the button, such as "Emoji for flat". */
+  /** Accessible name of the button, such as "Emoji for Acme Shop". */
   label: string;
   /** Shown first, before the full list. */
   suggestions?: readonly string[];

@@ -15,9 +15,10 @@ name. Marks are drawn by the app; they never change a thread's real title.
 - `emoji_marks_set` takes `changes`, each `{ target, id?, emoji, placement? }`.
   `target` is `thread` (default) or `project`. Without `id` the change applies
   to the current thread or its project. `emoji` is exactly one emoji, or `null`
-  to remove the mark. One call accepts up to 100 changes. The optional
-  top-level `projectEmoji` gives the current thread's project an emoji only
-  when the project has none; it never replaces an existing one.
+  to remove the mark. One call accepts up to 100 changes. A mark that already
+  exists is kept and reported back unless the top-level `replace` is true.
+  The optional top-level `projectEmoji` gives the current thread's project an
+  emoji only when the project has none.
 - `emoji_marks_list` lists threads or projects with their marks. Set
   `unmarkedOnly` to see only those without one. Thread pages hold up to 200
   rows; follow the `offset` it prints.
@@ -27,8 +28,8 @@ shells; run `bb emoji-marks --help` for the options.
 
 ## Choosing
 
-- Prefer an emoji from the user's palette (`bb emoji-marks palette`, also in
-  your instructions). Pick another single emoji only when none fits.
+- Choose a thread's emoji from the user's palette (`bb emoji-marks palette`,
+  also in your instructions). Use one outside it only when the user names it.
 - Leave `placement` out. The palette entry and the user's default setting
   decide the place. Pass `icon` or `title` only when the user names a place.
 - A project's emoji should describe the project as a whole, not the current
@@ -43,4 +44,5 @@ shells; run `bb emoji-marks --help` for the options.
    page if the list said more remain.
 4. Report how many threads you marked. Do not list every thread.
 
-Do not overwrite marks that already exist unless the user asks to redo them.
+Marks that already exist are kept by default. Pass `replace: true` only when
+the user asks to redo them.

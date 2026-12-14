@@ -1,6 +1,6 @@
 // bb-plugin-emoji-marks — frontend.
 //
-// Three surfaces share one read of the server's state:
+// Three surfaces, each reading the server's state through useMarksState:
 //   - an app overlay that renders a <style> element drawing every mark onto
 //     bb's own sidebar rows (bb has no slot for a row's agent icon or a
 //     project header, so the marks are drawn with CSS keyed on row ids);
@@ -33,6 +33,7 @@ import {
   LABEL_MAX_LENGTH,
   PALETTE_MAX_ENTRIES,
   buildStylesheet,
+  emojiKey,
   parseEmoji,
   type PaletteEntry,
   type PlacementChoice,
@@ -51,18 +52,37 @@ const PLACEMENT_LABELS: Record<PlacementChoice, string> = {
 };
 const PLACEMENT_ORDER: readonly PlacementChoice[] = ["default", "icon", "title"];
 
-/** The server's state, refetched on its "changed" signal. */
+const RETRY_BASE_MS = 2_000;
+const RETRY_MAX_MS = 30_000;
+
+/**
+ * The server's state, refetched on its "changed" signal. A failed read is
+ * retried with a growing delay, so a surface never stays on "Loading…".
+ */
 function useMarksState(): { rpc: Rpc; state: MarksState | null } {
   const rpc = useRpc<Contract>();
   const [state, setState] = useState<MarksState | null>(null);
+  const [failures, setFailures] = useState(0);
   const refetch = useCallback(() => {
-    rpc.call("state").then(setState, () => {
-      // Keep the last good state; the next signal retries.
-    });
+    rpc.call("state").then(
+      (next) => {
+        setState(next);
+        setFailures(0);
+      },
+      () => setFailures((count) => count + 1),
+    );
   }, [rpc]);
   useEffect(() => {
     refetch();
   }, [refetch]);
+  useEffect(() => {
+    if (failures === 0) return;
+    const timer = setTimeout(
+      refetch,
+      Math.min(RETRY_MAX_MS, RETRY_BASE_MS * failures),
+    );
+    return () => clearTimeout(timer);
+  }, [failures, refetch]);
   useRealtime("changed", refetch);
   return { rpc, state };
 }
@@ -107,25 +127,38 @@ function useActionData(): ActionData {
   return useMarksState();
 }
 
+interface ThreadChange {
+  target: "thread";
+  id: string;
+  emoji: string | null;
+  placement?: PlacementChoice;
+}
+
+/** The server takes at most this many changes in one call. */
+const SET_MARKS_BATCH = 200;
+
+async function sendThreadChanges(
+  rpc: Rpc,
+  changes: readonly ThreadChange[],
+): Promise<void> {
+  for (let start = 0; start < changes.length; start += SET_MARKS_BATCH) {
+    await rpc.call("set_marks", {
+      changes: changes.slice(start, start + SET_MARKS_BATCH),
+    });
+  }
+}
+
 function setThreadMark(
   rpc: Rpc,
   threadIds: readonly string[],
   emoji: string | null,
-  placement?: PlacementChoice,
 ): Promise<void> {
-  return rpc
-    .call("set_marks", {
-      changes: threadIds.map((id) => ({
-        target: "thread" as const,
-        id,
-        emoji,
-        ...(placement === undefined ? {} : { placement }),
-      })),
-    })
-    .then(
-      () => undefined,
-      (error: unknown) => reportError(error, "Could not change the emoji."),
-    );
+  return sendThreadChanges(
+    rpc,
+    threadIds.map((id) => ({ target: "thread", id, emoji })),
+  ).catch((error: unknown) =>
+    reportError(error, "Could not change the emoji."),
+  );
 }
 
 const CLEAR_CHOICE = "clear";
@@ -139,12 +172,14 @@ function emojiAction(
   const current =
     threadIds.length === 1 ? (state.threads[threadIds[0]!]?.emoji ?? null) : null;
   const anyMarked = threadIds.some((id) => state.threads[id] !== undefined);
+  const currentKey = current === null ? null : emojiKey(current);
   const items = state.palette.map((entry) => ({
     id: entry.emoji,
     label: entry.label === "" ? entry.emoji : `${entry.emoji}  ${entry.label}`,
-    selected: entry.emoji === current,
+    selected: emojiKey(entry.emoji) === currentKey,
   }));
-  if (current !== null && !items.some((item) => item.id === current)) {
+  // An emoji from outside the palette still shows as the current choice.
+  if (current !== null && !items.some((item) => item.selected)) {
     items.unshift({ id: current, label: current, selected: true });
   }
   if (anyMarked) {
@@ -195,15 +230,16 @@ function placementAction(
     run: ({ value }: { value?: string }) => {
       if (value !== "default" && value !== "icon" && value !== "title") return;
       const placement: PlacementChoice = value;
-      const changes = marked.map((id) => ({
-        target: "thread" as const,
-        id,
-        emoji: state.threads[id]!.emoji,
-        placement,
-      }));
-      return rpc.call("set_marks", { changes }).then(
-        () => undefined,
-        (error: unknown) => reportError(error, "Could not change the place."),
+      return sendThreadChanges(
+        rpc,
+        marked.map((id) => ({
+          target: "thread",
+          id,
+          emoji: state.threads[id]!.emoji,
+          placement,
+        })),
+      ).catch((error: unknown) =>
+        reportError(error, "Could not change the place."),
       );
     },
   };
@@ -211,56 +247,82 @@ function placementAction(
 
 // ── Settings ────────────────────────────────────────────────────────────
 
+interface DraftRow extends PaletteEntry {
+  /** Stable React key: rows can be removed from the middle of the list. */
+  rowId: number;
+}
+
+let nextRowId = 1;
+function toDraft(palette: readonly PaletteEntry[]): DraftRow[] {
+  return palette.map((entry) => ({ ...entry, rowId: nextRowId++ }));
+}
+
 function PaletteEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
-  const [draft, setDraft] = useState<PaletteEntry[]>(state.palette);
+  // The palette the editor starts from: the server's, or the one just
+  // written when its change signal has not arrived yet.
+  const [saved, setSaved] = useState<readonly PaletteEntry[]>(state.palette);
+  const [draft, setDraft] = useState<DraftRow[]>(() => toDraft(state.palette));
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  // Follow the server while the user has no unsaved edits.
+  const [confirmingReset, setConfirmingReset] = useState(false);
   useEffect(() => {
-    if (!dirty) setDraft(state.palette);
-  }, [state.palette, dirty]);
+    setSaved(state.palette);
+  }, [state.palette]);
+  // Follow the saved palette while the user has no unsaved edits.
+  useEffect(() => {
+    if (!dirty) setDraft(toDraft(saved));
+  }, [saved, dirty]);
 
-  const edit = (index: number, patch: Partial<PaletteEntry>) => {
+  const edit = (rowId: number, patch: Partial<PaletteEntry>) => {
     setDirty(true);
-    setDraft((entries) =>
-      entries.map((entry, position) =>
-        position === index ? { ...entry, ...patch } : entry,
-      ),
+    setDraft((rows) =>
+      rows.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)),
     );
   };
-  const emojis = draft.map((entry) => parseEmoji(entry.emoji));
+  const emojis = draft.map((row) => parseEmoji(row.emoji));
+  const keys = emojis.map((emoji) => (emoji === null ? null : emojiKey(emoji)));
   const problem = emojis.some((emoji) => emoji === null)
     ? "Every row needs an emoji."
-    : new Set(emojis).size !== emojis.length
+    : new Set(keys).size !== keys.length
       ? "An emoji appears twice."
       : null;
 
-  const save = () => {
-    if (problem !== null || saving) return;
+  const write = (
+    request: Promise<{ palette: PaletteEntry[] }>,
+    fallbackMessage: string,
+  ) => {
     setSaving(true);
-    rpc
-      .call("set_palette", {
-        palette: draft.map((entry) => ({
-          emoji: entry.emoji.trim(),
-          label: entry.label.trim(),
-          placement: entry.placement,
-        })),
-      })
+    request
       .then(
-        () => setDirty(false),
-        (error: unknown) => reportError(error, "Could not save the palette."),
+        (result) => {
+          setSaved(result.palette);
+          setDirty(false);
+        },
+        (error: unknown) => reportError(error, fallbackMessage),
       )
       .finally(() => setSaving(false));
   };
+  const save = () => {
+    if (problem !== null || saving) return;
+    write(
+      rpc.call("set_palette", {
+        palette: draft.map((row) => ({
+          emoji: row.emoji.trim(),
+          label: row.label.trim(),
+          placement: row.placement,
+        })),
+      }),
+      "Could not save the palette.",
+    );
+  };
   const reset = () => {
-    setSaving(true);
-    rpc
-      .call("reset_palette")
-      .then(
-        () => setDirty(false),
-        (error: unknown) => reportError(error, "Could not reset the palette."),
-      )
-      .finally(() => setSaving(false));
+    // Resetting discards a custom palette, so it takes a second click.
+    if (!confirmingReset) {
+      setConfirmingReset(true);
+      return;
+    }
+    setConfirmingReset(false);
+    write(rpc.call("reset_palette"), "Could not reset the palette.");
   };
 
   return (
@@ -270,28 +332,30 @@ function PaletteEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
         list; Default follows the setting above.
       </p>
       <ul className="flex flex-col gap-1.5">
-        {draft.map((entry, index) => (
-          <li key={index} className="flex items-center gap-2">
+        {draft.map((row, index) => (
+          <li key={row.rowId} className="flex items-center gap-2">
             <EmojiPicker
-              value={entry.emoji}
+              value={row.emoji}
               label="Emoji"
               invalid={dirty && emojis[index] === null}
               onPick={(emoji) => {
-                if (emoji !== null) edit(index, { emoji });
+                if (emoji !== null) edit(row.rowId, { emoji });
               }}
             />
             <Input
-              value={entry.label}
+              value={row.label}
               maxLength={LABEL_MAX_LENGTH}
-              onChange={(event) => edit(index, { label: event.target.value })}
+              onChange={(event) =>
+                edit(row.rowId, { label: event.target.value })
+              }
               placeholder="When to use it"
               aria-label="When to use it"
               className="h-8 min-w-0 flex-1"
             />
             <Select
-              value={entry.placement}
+              value={row.placement}
               onValueChange={(value) =>
-                edit(index, { placement: value as PlacementChoice })
+                edit(row.rowId, { placement: value as PlacementChoice })
               }
             >
               <SelectTrigger
@@ -312,11 +376,11 @@ function PaletteEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
               variant="ghost"
               size="icon"
               className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label={`Remove ${entry.emoji}`}
+              aria-label={`Remove ${row.emoji}`}
               onClick={() => {
                 setDirty(true);
-                setDraft((entries) =>
-                  entries.filter((_, position) => position !== index),
+                setDraft((rows) =>
+                  rows.filter((candidate) => candidate.rowId !== row.rowId),
                 );
               }}
             >
@@ -337,9 +401,9 @@ function PaletteEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
           disabled={draft.length >= PALETTE_MAX_ENTRIES}
           onClick={() => {
             setDirty(true);
-            setDraft((entries) => [
-              ...entries,
-              { emoji: "", label: "", placement: "default" },
+            setDraft((rows) => [
+              ...rows,
+              { emoji: "", label: "", placement: "default", rowId: nextRowId++ },
             ]);
           }}
         >
@@ -358,10 +422,7 @@ function PaletteEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
             variant="ghost"
             size="sm"
             disabled={saving}
-            onClick={() => {
-              setDirty(false);
-              setDraft(state.palette);
-            }}
+            onClick={() => setDirty(false)}
           >
             Discard
           </Button>
@@ -369,11 +430,16 @@ function PaletteEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
         <Button
           variant="ghost"
           size="sm"
-          className="ml-auto text-muted-foreground"
+          className={
+            confirmingReset
+              ? "ml-auto text-destructive"
+              : "ml-auto text-muted-foreground"
+          }
           disabled={saving}
           onClick={reset}
+          onBlur={() => setConfirmingReset(false)}
         >
-          Reset to defaults
+          {confirmingReset ? "Click again to reset" : "Reset to defaults"}
         </Button>
       </div>
     </div>
@@ -424,14 +490,17 @@ function ProjectEmojiRow({
 
 function ProjectsEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
     rpc.call("projects").then(
       (result) => {
-        if (!cancelled) setProjects(result.projects);
+        if (cancelled) return;
+        setProjects(result.projects);
+        setFailed(false);
       },
       () => {
-        if (!cancelled) setProjects([]);
+        if (!cancelled) setFailed(true);
       },
     );
     return () => {
@@ -444,7 +513,11 @@ function ProjectsEditor({ rpc, state }: { rpc: Rpc; state: MarksState }) {
     [state.palette],
   );
   if (projects === null) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        {failed ? "Could not load the projects." : "Loading…"}
+      </p>
+    );
   }
   return (
     <div className="flex flex-col gap-2">

@@ -10,7 +10,7 @@ Tell threads and projects apart at a glance. Each one gets a single emoji in the
 
 ## How it works
 
-On its first turn in a new thread, the agent picks an emoji from your palette that fits the task. It also gives the project an emoji if it has none. Ask an agent to mark your existing threads and it goes through the unmarked ones in bulk. Both automatic behaviors can be turned off in the settings.
+On its first turn in a new thread, the agent picks an emoji from your palette that fits the task. It also gives the project an emoji if it has none. Automatic marking never replaces a mark that already exists. Ask an agent to mark your existing threads and it goes through the unmarked ones in bulk. Both automatic behaviors can be turned off in the settings.
 
 Agents use two tools, `emoji_marks_set` and `emoji_marks_list`. The same operations are available in a shell as `bb emoji-marks set`, `clear`, `list`, and `palette`.
 
