@@ -156,3 +156,8 @@ Unicode data (Unicode License). UI components are vendored from the
 [bb](https://github.com/get-bb/bb) plugin registry (MIT) and derive in part
 from [shadcn/ui](https://github.com/shadcn-ui/ui) (MIT). The licence texts are
 in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+[MIT](LICENSE). Third-party material keeps its own licences, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

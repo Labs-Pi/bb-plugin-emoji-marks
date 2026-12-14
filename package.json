@@ -2,6 +2,7 @@
   "name": "bb-plugin-emoji-marks",
   "version": "0.1.0",
   "description": "Emoji for threads and projects in the bb sidebar.",
+  "license": "MIT",
   "type": "module",
   "keywords": [
     "bb-plugin",
