@@ -1,0 +1,19 @@
+# Dependencies and build output (bb builds dist/ itself on install)
+node_modules/
+dist/
+
+# Local tooling and editor state
+.claude/
+.vscode/
+.idea/
+.DS_Store
+
+# Logs, caches, packed tarballs
+*.log
+*.tgz
+.npm/
+*.tsbuildinfo
+
+# Local environment files
+.env
+.env.*
